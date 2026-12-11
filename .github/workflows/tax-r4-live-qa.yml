@@ -1,16 +1,9 @@
+# R13C: historical launcher/UI QA retained for audit; automatic main trigger retired.
+# Do not use this legacy workflow to certify current R13C UI. Use tax-r13c-support-qa.yml.
 name: TAX R4 Exact Live QA
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/tax-r4-live-qa.yml'
-      - 'guide-center.html'
-      - 'dpro-tutorial-v1.1.js'
-      - 'dpro-tutorial-v1.1.css'
-      - 'config.js'
-      - 'index.html'
 
 permissions:
   contents: read
