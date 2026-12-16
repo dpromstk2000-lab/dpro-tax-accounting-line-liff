@@ -1,0 +1,148 @@
+name: TAX proposal isolated capture 20261216
+on:
+  push:
+    branches: [proposal-tax-capture-20261216]
+    paths: ['.github/workflows/tax-proposal-capture.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.ref == 'refs/heads/proposal-tax-capture-20261216'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 96b6ff7f6404a2b7187b2b3a61ab7f548055c09c
+          persist-credentials: false
+          path: body-source
+      - uses: actions/checkout@v4
+        with:
+          repository: dpromstk2000-lab/dpro-shop-official-site
+          ref: 702e4e499895033f143eb1a8543a6a2d55fcffa1
+          persist-credentials: false
+          sparse-checkout: systems/tax-demo
+          path: official-source
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare browser dependencies (before isolation)
+        run: |
+          python -m pip install 'playwright==1.56.0' pillow
+          python -m playwright install --with-deps chromium
+          sudo apt-get install -y fonts-noto-cjk
+      - name: Capture pinned source without external requests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C body-source rev-parse HEAD)" = 96b6ff7f6404a2b7187b2b3a61ab7f548055c09c
+          test "$(git -C official-source rev-parse HEAD)" = 702e4e499895033f143eb1a8543a6a2d55fcffa1
+          mkdir -p capture
+          cat > "$RUNNER_TEMP/capture.py" <<'PY'
+          from pathlib import Path
+          from urllib.parse import urlsplit, unquote
+          from datetime import datetime, timezone, timedelta
+          import json, hashlib, os, mimetypes
+          from playwright.sync_api import sync_playwright
+          from PIL import Image
+          B=Path('body-source').resolve(); O=Path('official-source/systems/tax-demo').resolve(); OUT=Path('capture')
+          now=datetime.now(timezone.utc); date=(now+timedelta(days=3)).date().isoformat(); stamp=date+'T10:00:00+09:00'
+          office={'office_name':'DPRO 架空会計事務所（隔離撮影）','booking_open_days':90,'security_notice':'架空データ・実資料入力禁止','subtitle':'撮影専用架空事務所','is_demo':True}
+          c={'id':'client-fixture-1','client_code':'TXC-FIXTURE-001','legal_name':'サンプル商事（架空）','client_type':'corporation','status':'active','assigned_staff_id':'staff-fixture-1'}
+          staff={'id':'staff-fixture-1','staff_code':'STAFF-FIXTURE','display_name':'架空担当者','role':'staff','is_active':True,'can_review_documents':True}
+          case={'id':'case-fixture-1','client_id':c['id'],'case_code':'CASE-FIXTURE','title':'月次資料確認（架空）','case_type':'monthly_documents','status':'in_progress','priority':'high','deadline_date':date,'progress_percent':60,'next_action':'資料確認（架空）'}
+          item={'id':'item-fixture','item_name':'月次資料（架空）','status':'missing','is_required':True}
+          req={'id':'req-fixture','client_id':c['id'],'request_code':'REQ-FIXTURE','title':'月次資料の依頼（架空）','due_on':date,'status':'requested','request_category':'monthly','items':[item],'submissions':[]}
+          doc={'id':'doc-fixture','client_id':c['id'],'original_filename':'架空資料.pdf','submission_code':'DOC-FIXTURE','status':'new','submitted_at':stamp,'file_size_bytes':1024,'is_demo_placeholder':True}
+          ap={'id':'ap-fixture','client_id':c['id'],'appointment_code':'RES-FIXTURE','requester_name':'架空顧問先','requested_start_at':stamp,'duration_minutes':30,'appointment_channel':'online','status':'requested','assigned_staff_id':staff['id']}
+          inquiry={'id':'inq-fixture','subject':'資料について（架空）','body':'撮影用サンプル','category':'documents','created_at':stamp,'status':'new','priority':'normal'}
+          task={'id':'task-fixture','client_id':c['id'],'title':'月次資料を確認（架空）','due_at':stamp,'task_type':'document_check','priority':'high','status':'todo','assigned_staff_id':staff['id']}
+          service={'id':'service-fixture','service_name':'税務相談（架空）','duration_minutes':30,'channel_options':['online','phone','in_person'],'is_public':True,'is_active':True}
+          dash={'office':office,'counts':{'clients':1,'open_cases':1,'new_documents':1,'open_inquiries':1},'urgent_cases':[case],'due_tasks':[task],'documents_to_review':[doc],'active_appointments':[ap],'open_inquiries':[inquiry]}
+          responses={'/api/public/office':{'office':office,'services':[service]},'/api/public/slots':{'slots':[]},'/api/admin/dashboard':dash,'/api/admin/clients':{'clients':[c]},'/api/admin/cases':{'cases':[case]},'/api/admin/document-requests':{'document_requests':[req]},'/api/admin/documents':{'documents':[doc]},'/api/admin/appointments':{'appointments':[ap]},'/api/admin/inquiries':{'inquiries':[inquiry]},'/api/admin/tasks':{'tasks':[task]},'/api/admin/staff':{'staff':[staff]},'/api/admin/settings':{'office':office,'services':[service],'business_hours':[],'closed_dates':[]},'/api/member':{'contact':{'full_name':'架空担当者'},'client':c,'office':office,'cases':[case],'appointments':[ap],'inquiries':[inquiry],'permissions':{'can_submit_documents':False}},'/api/member/documents':{'requests':[req]}}
+          blocked=[]; writes=[]; unknown=[]; fixture_get=[]; errors=[]; results=[]; active=''
+          def route(r):
+            u=urlsplit(r.request.url); p=unquote(u.path); method=r.request.method
+            if method!='GET': writes.append({'screen':active,'method':method,'url':r.request.url});r.abort();return
+            if u.scheme!='http' or u.hostname not in ('terminal.local','official.local') or u.port is not None:
+              blocked.append({'screen':active,'url':r.request.url});r.abort();return
+            if u.hostname=='terminal.local' and p.startswith('/tax-api/'):
+              key=p[len('/tax-api'):]
+              if key not in responses: unknown.append({'screen':active,'path':key});r.fulfill(status=404,json={'ok':False,'message':'撮影用GET未定義'});return
+              fixture_get.append({'screen':active,'path':key});r.fulfill(status=200,json={'ok':True,**responses[key]});return
+            root=B if u.hostname=='terminal.local' else O
+            f=(root/p.lstrip('/')).resolve()
+            if not f.is_relative_to(root) or not f.is_file(): unknown.append({'screen':active,'path':p});r.fulfill(status=404,body='Not found');return
+            r.fulfill(status=200,content_type=mimetypes.guess_type(f.name)[0] or 'application/octet-stream',body=f.read_bytes())
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def capture(browser,name,source,filename,role,w,h,query='',action=None,ready=None):
+            global active
+            active=name; start=len(errors); start_unknown=len(unknown); start_writes=len(writes)
+            host='terminal.local' if source=='body' else 'official.local';root=B if source=='body' else O
+            context=browser.new_context(viewport={'width':w,'height':h},device_scale_factor=1,timezone_id='Asia/Tokyo',locale='ja-JP',service_workers='block',accept_downloads=False)
+            context.route('**/*',route); context.route_web_socket('**/*',lambda ws: (blocked.append({'screen':active,'websocket':ws.url}),ws.close()))
+            page=context.new_page();page.set_default_timeout(6500);page.on('pageerror',lambda e:errors.append({'screen':name,'message':str(e)}));
+            try:
+              page.goto('http://'+host+'/'+filename+query,wait_until='domcontentloaded')
+              if action: action(page)
+              if ready: page.locator(ready).first.wait_for(state='visible')
+              page.evaluate('document.fonts.ready');page.wait_for_timeout(200)
+              if len(errors)>start or len(writes)>start_writes or len(unknown)>start_unknown: raise RuntimeError('page error, non-GET, or unknown resource; no approved screenshot')
+              p=OUT/(name+'.png');page.screenshot(path=str(p),full_page=True,animations='disabled')
+              with Image.open(p) as im: dims=list(im.size)
+              results.append({'name':name,'status':'captured','source':source,'source_file':filename,'source_sha256':sha(root/filename),'role':role,'viewport':[w,h],'image_dimensions':dims,'image_sha256':sha(p),'utc':datetime.now(timezone.utc).isoformat(),'query':query,'condition':'original source; synthetic GET fixtures only' if source=='body' else 'original source; built-in fictional demo; no network','file':p.name})
+            except Exception as e:results.append({'name':name,'status':'failed','source':source,'source_file':filename,'role':role,'viewport':[w,h],'error':str(e)[:1500]})
+            finally:context.close()
+          def vlogin(p):
+            p.locator('#owner-admin-code').fill('1234');p.locator('#owner-login-form button[type=submit]').click();p.locator('#owner-app').wait_for(state='visible')
+          def vaction(view,mode=None):
+            def go(p):
+              vlogin(p);p.locator('[data-admin-panel="'+view+'"]').wait_for(state='visible')
+              if mode:p.locator('#tax-cal-mode').select_option(mode)
+            return go
+          def rlogin(p):
+            p.locator('#pin').fill('1234');p.locator('#auth-form button[type=submit]').click();p.locator('#auth-form').wait_for(state='detached')
+          def owner(view,tab=None):
+            def go(p):
+              p.locator('#owner-app').wait_for(state='visible');p.locator('[data-admin-view="'+view+'"]').click()
+              if tab:p.locator('[data-document-tab="'+tab+'"]').click()
+            return go
+          def member(tab):
+            def go(p):
+              p.locator('#member-loading').wait_for(state='hidden');p.locator('[data-member-tab="'+tab+'"]').click();p.locator('[data-member-panel="'+tab+'"]').wait_for(state='visible')
+            return go
+          with sync_playwright() as pw:
+            # No network proxy or DNS resolution during capture. All allowed GET responses are fulfilled in-process.
+            browser=pw.chromium.launch(args=['--proxy-server=http://127.0.0.1:9','--proxy-bypass-list=<-loopback>','--host-resolver-rules=MAP * ~NOTFOUND','--disable-background-networking','--disable-quic','--disable-features=WebRtcHideLocalIpsWithMdns','--force-webrtc-ip-handling-policy=disable_non_proxied_udp'])
+            for view in ['dashboard','clients','cases','documents','appointments','inquiries','tasks','staff','settings','visits','notes','reminders','liff','guide','system']:
+              capture(browser,'v371-'+view,'official','v371-public.html','管理者PC',1440,900,'?view='+view,vaction(view),'[data-admin-panel="'+view+'"]:not([hidden])')
+            for mode in ['month','week','day']:
+              capture(browser,'v371-calendar-'+mode,'official','v371-public.html','管理者PC',1440,900,'?view=calendar',vaction('calendar',mode),'#tax-cal-grid')
+            for view in ['dashboard','reminders','visits','liff']:
+              capture(browser,'v371-mobile-'+view,'official','v371-public.html','スマホ寸法',390,844,'?view='+view,vaction(view),'[data-admin-panel="'+view+'"]:not([hidden])')
+            for name,file,view,role,w,h,auth in [('owner','owner','dashboard','管理者PC',1440,900,True),('clients','owner','clients','管理者PC',1440,900,True),('ipad','owner-ipad','ipad','管理者iPad',834,1194,True),('member','member','member','顧問先',390,844,False),('booking','index','booking','顧問先',390,844,False),('inquiry','index','inquiry','顧問先',390,844,False),('system','system-check','systemcheck','管理者',1440,900,True)]:
+              capture(browser,'r117-'+name,'official','R117_DEMO_'+file+'.html',role,w,h,'?demo=1&view='+view,rlogin if auth else None,'#main h1')
+            for view in ['dashboard','clients','cases','documents','appointments','inquiries','tasks','staff','settings']:
+              capture(browser,'body-'+view,'body','owner.html','管理者PC',1440,900,'?demo=1',owner(view),'#owner-app')
+            capture(browser,'body-requests','body','owner.html','管理者PC',1440,900,'?demo=1',owner('documents','requests'),'#owner-app')
+            capture(browser,'body-ipad','body','owner-ipad.html','管理者iPad',834,1194,'?demo=1',None,'#ipad-app')
+            capture(browser,'body-public','body','index.html','顧問先WEB',390,844,'?demo=1',None,'#booking-service')
+            for tab in ['cases','documents','appointments','inquiries']:
+              capture(browser,'body-member-'+tab,'body','member.html','顧問先',390,844,'?demo=1',member(tab),'#client-name')
+            capture(browser,'body-system','body','system-check.html','管理者',1440,900,'?demo=1',None,'#run-system-check')
+            browser.close()
+          record={'body_sha':'96b6ff7f6404a2b7187b2b3a61ab7f548055c09c','official_sha':'702e4e499895033f143eb1a8543a6a2d55fcffa1','execution_sha':os.environ['GITHUB_SHA'],'branch':os.environ['GITHUB_REF'],'run_id':os.environ['GITHUB_RUN_ID'],'run_attempt':os.environ['GITHUB_RUN_ATTEMPT'],'job':os.environ['GITHUB_JOB'],'scope':'isolated original source, synthetic GET, no real API/authentication; SYSTEM CHECK not executed','results':results,'blocked':blocked,'non_get':writes,'unknown_get':unknown,'fixture_get':fixture_get,'page_errors':errors}
+          (OUT/'CAPTURE_RESULTS.json').write_text(json.dumps(record,ensure_ascii=False,indent=2))
+          print('CAPTURE',sum(x['status']=='captured' for x in results),'/',len(results),'BLOCKED',len(blocked),'NON_GET',len(writes),'UNKNOWN',len(unknown),'ERRORS',len(errors))
+          if writes or errors or unknown or any(x['status']!='captured' for x in results):raise SystemExit(1)
+          PY
+          python "$RUNNER_TEMP/capture.py"
+      - name: Retain evidence, including partial failures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tax-proposal-isolated-capture-20261216
+          path: capture/
+          retention-days: 7
+          if-no-files-found: error
